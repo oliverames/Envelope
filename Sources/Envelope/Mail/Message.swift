@@ -44,6 +44,9 @@ public struct Message: Sendable, Hashable, Identifiable {
         public var description: String {
             "\(store):\(mailboxID):\(rowID)"
         }
+
+        /// The identifier of the message's home mailbox in the same store.
+        public var homeMailboxID: Mailbox.ID { Mailbox.ID(store: store, rowID: mailboxID) }
     }
 
     /// The identifier of the message, which includes its store and home mailbox.
@@ -63,12 +66,85 @@ public struct Message: Sendable, Hashable, Identifiable {
     /// Some schemas store the RFC 5322 Message-ID in this column.
     /// Other schemas store an integer, which does not identify the message file.
     public let messageID: String?
+    /// Whether the index marks the message as flagged, if the index records it.
+    ///
+    /// The value comes from the `flagged` column when the store has one,
+    /// else from bit 4 of the `flags` column when the store has one.
+    /// It is `nil` when the index records neither, or the value is `NULL`.
+    public let isFlagged: Bool?
+    /// The value of the index's `flag_color` column, if the index records one.
+    ///
+    /// Envelope reports the stored code without assigning it a color name;
+    /// a code of 0 or `nil` does not name a color.
+    public let flagColorCode: Int64?
+    /// Whether the index marks the message as urgent, if the index records it.
+    ///
+    /// The value comes from the `is_urgent` column.
+    /// It is `nil` when the index does not record it, or the value is `NULL`.
+    public let isUrgent: Bool?
+    /// Whether the index marks the message as deleted, if the index records it.
+    ///
+    /// The value comes from the `deleted` column.
+    /// It is `nil` when the index does not record it, or the value is `NULL`.
+    public let isDeleted: Bool?
+    /// The value of the index's `conversation_id` column, if the index records one.
+    ///
+    /// Messages that share a conversation identifier belong to one thread.
+    public let conversationID: Int64?
+    /// The value of the index's `unsubscribe_type` column, if the index records one.
+    ///
+    /// Envelope reports the stored code without decoding it.
+    public let unsubscribeTypeCode: Int64?
+    /// The value of the index's `global_message_id` column, if the index records one.
+    public let globalMessageID: Int64?
+    /// The RFC 5322 Message-ID that the index records for the message's global data, if any.
+    ///
+    /// The value comes from `message_global_data.message_id_header`,
+    /// joined through ``globalMessageID``.
+    /// It is `nil` when the index does not record it.
+    public let messageIDHeader: String?
+    /// The value of `message_global_data.model_category`, if the index records one.
+    ///
+    /// Envelope reports the stored code without assigning it a category name.
+    /// Together with ``isUrgent``, it is the input that Mail's primary-reason
+    /// decoration uses: a model category of 0 is the primary category,
+    /// and an urgent message in another category is time-sensitive.
+    public let modelCategory: Int64?
+    /// The value of `message_global_data.model_subcategory`, if the index records one.
+    public let modelSubcategory: Int64?
+    /// Whether `message_global_data.category_is_temporary` marks the category temporary, if recorded.
+    public let categoryIsTemporary: Bool?
+    /// The value of `message_global_data.category_model_version`, if the index records one.
+    public let categoryModelVersion: Int64?
+    /// Whether `message_global_data.model_high_impact` marks the message high-impact, if recorded.
+    public let modelHighImpact: Bool?
+    /// The start of the follow-up window that Mail records for the message, if any.
+    ///
+    /// The value comes from `message_global_data.follow_up_start_date`.
+    /// A stored date of 0 is no date, so it reads as `nil`.
+    public let followUpStartDate: Date?
+    /// The end of the follow-up window that Mail records for the message, if any.
+    ///
+    /// The value comes from `message_global_data.follow_up_end_date`.
+    /// A stored date of 0 is no date, so it reads as `nil`.
+    public let followUpEndDate: Date?
+    /// The generated summary that Mail records for the message, if any.
+    ///
+    /// The value is the raw blob from the `generated_summaries` table that
+    /// `message_global_data.generated_summary` references.
+    /// Envelope returns the bytes without decoding them.
+    /// It is `nil` when the index does not record a summary for the message.
+    public let generatedSummary: Data?
     /// The value of the index's `date_received` column, in seconds since 1970.
     ///
     /// Cursors keep this value, so that they compare with the column exactly.
     let receivedTimestamp: Double
 
-    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:countOnly:)``.
+    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:countOnly:schema:)``.
+    ///
+    /// Columns after `message_id` are the optional index columns that
+    /// ``Database/Schema`` probes, in the order that the statement selects them.
+    /// A column that the store lacks selects `NULL`, so its value reads as `nil`.
     init(_ row: Database.Row, store: String) throws {
         guard let rowID = row.integer(0), let mailboxID = row.integer(1),
             let date = row.double(5), date.isFinite
@@ -84,5 +160,35 @@ public struct Message: Sendable, Hashable, Identifiable {
         receivedTimestamp = date
         isRead = row.integer(6) == 1
         messageID = row.text(7)
+        // The flagged column wins; the flags bitfield is the fallback for
+        // stores that record the flag state only there.
+        if let flagged = row.integer(8) {
+            isFlagged = flagged != 0
+        } else if let flags = row.integer(10) {
+            isFlagged = flags & (1 << 4) != 0
+        } else {
+            isFlagged = nil
+        }
+        flagColorCode = row.integer(9)
+        isUrgent = row.integer(11).map { $0 != 0 }
+        isDeleted = row.integer(12).map { $0 != 0 }
+        conversationID = row.integer(13)
+        unsubscribeTypeCode = row.integer(14)
+        globalMessageID = row.integer(15)
+        modelCategory = row.integer(16)
+        modelSubcategory = row.integer(17)
+        categoryIsTemporary = row.integer(18).map { $0 != 0 }
+        categoryModelVersion = row.integer(19)
+        modelHighImpact = row.integer(20).map { $0 != 0 }
+        followUpStartDate = Self.followUpDate(row.double(21))
+        followUpEndDate = Self.followUpDate(row.double(22))
+        messageIDHeader = row.text(23)
+        generatedSummary = row.blob(24)
+    }
+
+    /// Returns a follow-up date, where a stored 0 is no date.
+    private static func followUpDate(_ timestamp: Double?) -> Date? {
+        guard let timestamp, timestamp != 0, timestamp.isFinite else { return nil }
+        return Date(timeIntervalSince1970: timestamp)
     }
 }

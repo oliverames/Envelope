@@ -102,7 +102,20 @@ struct PartialTests {
         let content = try Content(emlx: emlx(PartialFixtures.attachment), expectedMessageID: "one@example.com")
         #expect(content.body == "The report is attached.")
         #expect(content.mediaType == "text/plain")
-        #expect(content.attachments == [.init(mediaType: "application/pdf", filename: "report.pdf", isStoredSeparately: true)])
+        #expect(
+            content.attachments == [
+                .init(
+                    partID: "2",
+                    mediaType: "application/pdf",
+                    filename: "report.pdf",
+                    size: 59336,
+                    isDownloaded: false,
+                    isStoredSeparately: true,
+                    data: nil,
+                    storedFileURL: nil
+                )
+            ]
+        )
         #expect(content.attachmentFilenames == ["report.pdf"])
     }
 
@@ -113,8 +126,26 @@ struct PartialTests {
         #expect(content.mediaType == "text/html")
         #expect(
             content.attachments == [
-                .init(mediaType: "image/png", filename: nil, isStoredSeparately: true),
-                .init(mediaType: "image/gif", filename: nil, isStoredSeparately: true),
+                .init(
+                    partID: "2",
+                    mediaType: "image/png",
+                    filename: nil,
+                    size: 2978,
+                    isDownloaded: false,
+                    isStoredSeparately: true,
+                    data: nil,
+                    storedFileURL: nil
+                ),
+                .init(
+                    partID: "3",
+                    mediaType: "image/gif",
+                    filename: nil,
+                    size: 3862,
+                    isDownloaded: false,
+                    isStoredSeparately: true,
+                    data: nil,
+                    storedFileURL: nil
+                ),
             ]
         )
         #expect(content.attachmentFilenames.isEmpty)
@@ -151,7 +182,20 @@ struct PartialTests {
             )
         )
         #expect(content.body == "Body")
-        #expect(content.attachments == [.init(mediaType: "application/pdf", filename: "report.pdf", isStoredSeparately: false)])
+        #expect(
+            content.attachments == [
+                .init(
+                    partID: "2",
+                    mediaType: "application/pdf",
+                    filename: "report.pdf",
+                    size: 6,
+                    isDownloaded: true,
+                    isStoredSeparately: false,
+                    data: Data("report".utf8),
+                    storedFileURL: nil
+                )
+            ]
+        )
     }
 
     @Test("An attached message that Mail stores separately counts as one attachment")
@@ -175,6 +219,19 @@ struct PartialTests {
             )
         )
         #expect(content.body == "See the attached message.")
-        #expect(content.attachments == [.init(mediaType: "message/rfc822", filename: "original.eml", isStoredSeparately: true)])
+        #expect(
+            content.attachments == [
+                .init(
+                    partID: "2",
+                    mediaType: "message/rfc822",
+                    filename: "original.eml",
+                    size: 2048,
+                    isDownloaded: false,
+                    isStoredSeparately: true,
+                    data: nil,
+                    storedFileURL: nil
+                )
+            ]
+        )
     }
 }

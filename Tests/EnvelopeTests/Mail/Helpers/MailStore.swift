@@ -85,6 +85,64 @@ final class MailStore {
         sqlite3_wal_checkpoint_v2(writer, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
     }
 
+    /// Adds the optional index columns and tables that newer stores record.
+    ///
+    /// Existing rows keep `NULL` in the new columns.
+    /// Tests set the values that each one reads.
+    func addExtendedColumns() throws {
+        try execute(
+            """
+            ALTER TABLE messages ADD COLUMN flagged INTEGER;
+            ALTER TABLE messages ADD COLUMN flag_color INTEGER;
+            ALTER TABLE messages ADD COLUMN flags INTEGER;
+            ALTER TABLE messages ADD COLUMN is_urgent INTEGER;
+            ALTER TABLE messages ADD COLUMN deleted INTEGER;
+            ALTER TABLE messages ADD COLUMN conversation_id INTEGER;
+            ALTER TABLE messages ADD COLUMN unsubscribe_type INTEGER;
+            ALTER TABLE messages ADD COLUMN global_message_id INTEGER;
+            CREATE TABLE message_global_data (
+                ROWID INTEGER PRIMARY KEY, message_id_header TEXT, model_category INTEGER,
+                model_subcategory INTEGER, category_is_temporary INTEGER,
+                category_model_version INTEGER, model_high_impact INTEGER,
+                generated_summary INTEGER, follow_up_start_date REAL, follow_up_end_date REAL
+            );
+            CREATE TABLE generated_summaries (ROWID INTEGER PRIMARY KEY, summary BLOB);
+            CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, attachment_id TEXT, message INTEGER, name TEXT);
+            CREATE TABLE properties (key TEXT, value TEXT);
+            """
+        )
+    }
+
+    /// Writes a separately stored attachment file for a message part.
+    ///
+    /// The file lands where Mail keeps it: under the mailbox folder,
+    /// in the store identifier's Data folder, in the digit folders of the
+    /// message row identifier divided by 1000 and reversed,
+    /// under Attachments, the row identifier, and the part identifier.
+    /// - Returns: The URL of the written file.
+    func writeStoredAttachment(
+        messageRowID: Int64,
+        partID: String,
+        filename: String,
+        contents: Data,
+        storeUUID: String = "STORE-UUID"
+    ) throws -> URL {
+        var directory = mailbox.appendingPathComponent(storeUUID).appendingPathComponent("Data")
+        let reduced = messageRowID / 1000
+        if reduced > 0 {
+            for digit in String(reduced).reversed() {
+                directory = directory.appendingPathComponent(String(digit))
+            }
+        }
+        let folder = directory.appendingPathComponent("Attachments")
+            .appendingPathComponent("\(messageRowID)")
+            .appendingPathComponent(partID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(filename)
+        try contents.write(to: url)
+        return url
+    }
+
     /// Returns the contents of an `.emlx` file for a MIME message, with a trailing property list.
     func emlx(_ mime: String) -> Data {
         let payload = Data(mime.utf8)

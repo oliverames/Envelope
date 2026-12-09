@@ -28,15 +28,38 @@ extension Content {
     }
 
     /// Returns the attachments of a part and the parts that it contains.
+    ///
+    /// A part's identifier is its path in the part tree: multipart children
+    /// are numbered from 1, and a nested part joins its ancestors' numbers
+    /// with dots. The root's own identifier is `1` when the root is a leaf.
     static func attachments(_ part: Part) -> [Attachment] {
+        attachments(part, partID: "")
+    }
+
+    private static func attachments(_ part: Part, partID: String) -> [Attachment] {
         var attachments: [Attachment] = []
         if part.filename != nil || part.isStoredSeparately {
+            let downloaded = !part.isStoredSeparately && !(part.data?.isEmpty ?? true)
             attachments.append(
-                Attachment(mediaType: part.mediaType, filename: part.filename, isStoredSeparately: part.isStoredSeparately)
+                Attachment(
+                    partID: partID.isEmpty ? "1" : partID,
+                    mediaType: part.mediaType,
+                    filename: part.filename,
+                    size: part.isStoredSeparately ? part.storedSize : part.data?.count,
+                    isDownloaded: downloaded,
+                    isStoredSeparately: part.isStoredSeparately,
+                    data: downloaded ? part.data : nil,
+                    storedFileURL: nil
+                )
             )
         }
         // An attached message is one attachment, not a container of exposed files.
-        if !part.isAttachment { attachments += part.children.flatMap(Self.attachments) }
+        if !part.isAttachment {
+            for (index, child) in part.children.enumerated() {
+                let childID = partID.isEmpty ? "\(index + 1)" : "\(partID).\(index + 1)"
+                attachments += Self.attachments(child, partID: childID)
+            }
+        }
         return attachments
     }
 

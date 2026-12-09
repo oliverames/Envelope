@@ -107,6 +107,23 @@ Results sort by received date and row identifier, newest first.
 The default limit is 30; the maximum is 100.
 Mailbox filters include label membership when the store has a labels table.
 
+A request can also filter by home mailbox, flagged state and flag color code,
+urgent state, deleted state, conversation, model category,
+follow-up window, and generated summary.
+`homeMailboxIDs` matches a message's home mailbox only, without label membership;
+an empty set matches nothing.
+Message records carry the values the index records for those columns:
+flag state and color code, urgent and deleted states, conversation identifier,
+unsubscribe type code, global message identifier and Message-ID header,
+model category fields, the follow-up window, and the raw generated summary blob.
+A column that a store does not record reads as `nil` on the record
+and matches nothing as a filter, so older stores keep working.
+The store also looks messages up by row identifier,
+by Message-ID header, by global message identifier, and by conversation,
+and reports each mailbox's indexed total, unread, and deleted counts
+with `mailboxCounts()` (`deleted` is `nil` without the column).
+An identifier's `homeMailboxID` names the message's home mailbox.
+
 A cursor names the last message of a page,
 so mail that arrives between requests does not shift later pages.
 Mailbox identifiers, message identifiers, and cursors include the store.
@@ -176,10 +193,24 @@ such as attachments and inline images.
 When a mailbox has no complete `.emlx` file for a message,
 the store reads its `.partial.emlx` file,
 with the same containment and size checks as a complete file.
-Each entry in `Content.attachments` has `isStoredSeparately`,
-which tells whether the file leaves out the part's content;
-Envelope does not read the separate files.
+Each entry in `Content.attachments` has a `partID` in the MIME walk of the file,
+a byte `size` when the length is known, and `isDownloaded`,
+which tells whether the file holds the part's content.
+When it does, `data` holds the part's transfer-decoded bytes.
+`isStoredSeparately` tells whether the file leaves out the part's content,
+in which case `size` comes from the part's `X-Apple-Content-Length` header.
 If the partial file does not include the body, `Content` throws `EmlxError.partialMessage`.
+
+`store.attachments(for:)` merges the parts in the message file
+with the attachment rows that the index records,
+in file order followed by index-only rows.
+For a part that Mail stores in a separate file, it locates that file
+inside the mailbox folder and reports it as `storedFileURL`
+with the file's size; it does not read the file's bytes.
+A part that only the index records reports `application/octet-stream`,
+because the index records no media type for it.
+Listing attachments does not require a readable body,
+but applies the same Message-ID check as `content(for:)`.
 
 Run several queries in one snapshot of the index with `withSnapshot`.
 The snapshot is valid only inside its closure.

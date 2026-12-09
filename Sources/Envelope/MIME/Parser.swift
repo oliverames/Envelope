@@ -81,11 +81,15 @@ private struct Reader {
         let bodyRange = bodyStart ..< range.upperBound
         // Mail leaves a part's body empty when it stores the content in a separate file,
         // and records the original length in X-Apple-Content-Length.
+        let storedSize: Int? =
+            headers.first { $0.name.lowercased() == "x-apple-content-length" }
+            .flatMap { Int($0.value.trimmingCharacters(in: .whitespaces)) }
         let isStoredSeparately =
             headers.contains { $0.name.lowercased() == "x-apple-content-length" }
             && bytes[bodyRange].allSatisfy { ASCII.isBlank($0) || $0 == ASCII.carriageReturn || $0 == ASCII.lineFeed }
         var children: [Part] = []
         var text: String?
+        var data: Data?
         var failure: Failure?
         if !isAttachment && Self.isEncrypted(type, parameters: parameters) {
             failure = .encrypted
@@ -98,12 +102,21 @@ private struct Reader {
         } else if type == "message/rfc822" {
             guard Self.identityEncodings.contains(encoding) else { throw Failure.malformed("encoded encapsulated message") }
             children = [try child(bodyRange, depth: depth + 1, defaultType: "text/plain")]
-        } else if type.hasPrefix("text/") && !isAttachment {
+        } else {
+            // A leaf entity: decode its transfer encoding once, for the text
+            // body when it has one and for the part bytes either way.
+            // A decode failure records the failure and leaves the bytes out,
+            // so a damaged attachment does not hide a readable body elsewhere.
             do {
                 let decoded = try budget.transfer(bytes[bodyRange], encoding: encoding)
-                text = try budget.string(decoded, charset: parameters["charset"])
+                data = Data(decoded)
+                if type.hasPrefix("text/"), !isAttachment {
+                    text = try budget.string(decoded, charset: parameters["charset"])
+                }
             } catch let error as Failure where error != .limit {
                 failure = error
+                data = nil
+                text = nil
             }
         }
         return Part(
@@ -114,6 +127,8 @@ private struct Reader {
             filename: dispositionParameters["filename"] ?? parameters["name"],
             bodyRange: bodyRange,
             text: text,
+            data: data,
+            storedSize: storedSize,
             children: children,
             isStoredSeparately: isStoredSeparately,
             failure: failure

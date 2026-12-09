@@ -31,6 +31,10 @@ final class Database {
     /// The time at which statements in the current snapshot stop, if a snapshot sets one.
     var snapshotDeadline: ContinuousClock.Instant?
     private let cancellation: Cancellation
+    /// The optional tables and columns that the index records.
+    ///
+    /// Loading replaces this empty schema once the connection opens.
+    var schema = Schema(columns: [:])
 
     /// Finds the newest store and its index without opening a connection.
     ///
@@ -151,9 +155,40 @@ final class Database {
             } catch MailError.queryFailed {
                 throw MailError.unsupportedSchema
             }
+            schema = try Self.loadSchema(using: self)
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// Loads the columns of the tables that optional reads probe.
+    ///
+    /// A table that the index does not have loads as no columns,
+    /// so a schema check against it is false instead of an error.
+    private static func loadSchema(using database: Database) throws -> Schema {
+        var columns: [String: Set<String>] = [:]
+        for table in ["messages", "message_global_data", "generated_summaries", "attachments", "properties"] {
+            // The table names are constants, so the statement names one directly.
+            columns[table] = Set(try database.query("PRAGMA table_info(\(table))") { $0.text(1) }.compactMap { $0 })
+        }
+        return Schema(columns: columns)
+    }
+
+    /// The optional tables and columns that one index records.
+    struct Schema: Sendable {
+        let columns: [String: Set<String>]
+
+        /// Returns whether the index has a table. Tables outside the probed
+        /// set are not recorded, so they read as absent.
+        func hasTable(_ table: String) -> Bool {
+            guard let columns = columns[table] else { return false }
+            return !columns.isEmpty
+        }
+
+        /// Returns whether the index has a column in a table.
+        func hasColumn(_ table: String, _ column: String) -> Bool {
+            columns[table]?.contains(column) ?? false
         }
     }
 
@@ -204,9 +239,12 @@ final class Database {
             // without other search filters or pagination.
             let count: Int?
             do {
-                let scope = Message.FetchRequest(mailboxID: request.mailboxID)
+                let scope = Message.FetchRequest(
+                    mailboxID: request.mailboxID,
+                    homeMailboxIDs: request.homeMailboxIDs
+                )
                 let matchesLabels = try request.mailboxID != nil && hasLabels
-                let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true)
+                let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true, schema: schema)
                 count = Int(try query(sql, bindings) { $0.integer(0) ?? 0 }.first ?? 0)
             } catch MailError.queryTimedOut {
                 count = nil
@@ -224,7 +262,7 @@ final class Database {
     /// - Parameter request: The filters and pagination.
     /// - Returns: The matching messages, newest first.
     /// - Throws: A ``Message/FetchRequest/ValidationError`` if the request is invalid,
-    ///   ``MailError/storeChanged`` if the cursor is from another store,
+    ///   ``MailError/storeChanged`` if the cursor or a mailbox identifier is from another store,
     ///   ``MailError/mailboxNotFound`` if the mailbox is not in the index,
     ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
     func fetch(_ request: Message.FetchRequest) throws -> [Message] {
@@ -248,7 +286,12 @@ final class Database {
                 throw MailError.mailboxNotFound
             }
         }
-        let (sql, bindings) = request.statement(matchesLabels: try hasLabels)
+        if let homeMailboxIDs = request.homeMailboxIDs,
+            homeMailboxIDs.contains(where: { $0.store != versionURL.lastPathComponent })
+        {
+            throw MailError.storeChanged
+        }
+        let (sql, bindings) = request.statement(matchesLabels: try hasLabels, schema: schema)
         var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }
@@ -273,10 +316,128 @@ final class Database {
         return record
     }
 
+    /// Returns the current values of the message with a row identifier.
+    /// - Parameter rowID: The row identifier of the message, in any mailbox.
+    /// - Returns: The message.
+    /// - Throws: ``MailError/messageNotFound`` if no message has the row identifier,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func record(forRowID rowID: Int64) throws -> Message {
+        guard let record = try fetch(.init(rowID: rowID)).first else {
+            throw MailError.messageNotFound
+        }
+        return record
+    }
+
+    /// Returns the messages that the index records for a Message-ID header.
+    ///
+    /// The header matches with or without angle brackets.
+    /// A store that does not record the header column returns no messages.
+    /// - Parameter messageID: The RFC 5322 Message-ID to match.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forMessageID messageID: String) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.messageIDHeader = messageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages that the index records for a global message identifier.
+    ///
+    /// A store that does not record the `global_message_id` column returns no messages.
+    /// - Parameter globalMessageID: The value of the index's `global_message_id` column.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forGlobalMessageID globalMessageID: Int64) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.globalMessageID = globalMessageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages of one conversation.
+    ///
+    /// A store that does not record the `conversation_id` column returns no messages.
+    /// - Parameter conversationID: The value of the index's `conversation_id` column.
+    /// - Returns: The messages of the conversation, newest first.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forConversationID conversationID: Int64) throws -> [Message] {
+        try fetch(.init(conversationID: conversationID))
+    }
+
+    /// Returns the indexed message counts of every mailbox in the index.
+    ///
+    /// The counts describe the local index only.
+    /// A mailbox without indexed messages counts zero.
+    /// - Returns: The counts of each mailbox, by mailbox identifier.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func mailboxCounts() throws -> [Mailbox.ID: Mailbox.Counts] {
+        let hasDeleted = schema.hasColumn("messages", "deleted")
+        let unread =
+            hasDeleted
+            ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.read, 0) = 0 AND COALESCE(m.deleted, 0) = 0 THEN 1 ELSE 0 END)"
+            : "SUM(CASE WHEN m.ROWID IS NOT NULL AND m.read = 0 THEN 1 ELSE 0 END)"
+        let deleted =
+            hasDeleted ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.deleted, 0) = 1 THEN 1 ELSE 0 END)" : "NULL"
+        let rows = try query(
+            """
+            SELECT b.ROWID, COUNT(m.ROWID), \(unread), \(deleted)
+            FROM mailboxes b LEFT JOIN messages m ON m.mailbox = b.ROWID
+            GROUP BY b.ROWID ORDER BY b.ROWID
+            """
+        ) { rows in
+            (
+                Mailbox.ID(store: versionURL.lastPathComponent, rowID: rows.integer(0) ?? 0),
+                Mailbox.Counts(total: Int(rows.integer(1) ?? 0), unread: Int(rows.integer(2) ?? 0), deleted: rows.integer(3).map(Int.init))
+            )
+        }
+        return Dictionary(rows, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Returns the attachment rows that the index records for a message.
+    ///
+    /// A store without an `attachments` table with `attachment_id` and `message`
+    /// columns returns no rows.
+    /// - Parameter messageRowID: The row identifier of the message.
+    /// - Returns: The attachment identifiers and names, in index order.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func attachmentRows(messageRowID: Int64) throws -> [(partID: String, name: String?)] {
+        guard schema.hasColumn("attachments", "attachment_id"), schema.hasColumn("attachments", "message") else {
+            return []
+        }
+        let name = schema.hasColumn("attachments", "name") ? "name" : "NULL"
+        return try query(
+            "SELECT attachment_id, \(name) FROM attachments WHERE message = ? ORDER BY ROWID",
+            [.integer(messageRowID)]
+        ) { row in
+            (
+                partID: row.text(0) ?? row.integer(0).map { "\($0)" } ?? "",
+                name: row.text(1)
+            )
+        }.filter { !$0.partID.isEmpty }
+    }
+
+    /// Returns the store identifier that the index records, if any.
+    ///
+    /// The value is the `UUID` entry of the `properties` table.
+    /// Mail uses it to name the folder that holds separately stored attachments.
+    /// - Returns: The store identifier, or `nil` when the index records none.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func storeUUID() throws -> String? {
+        guard schema.hasColumn("properties", "key"), schema.hasColumn("properties", "value") else {
+            return nil
+        }
+        let values = try query("SELECT value FROM properties WHERE key = ?", [.text("UUID")]) { row in
+            row.text(0) ?? row.blob(0).map { String(decoding: $0, as: UTF8.self) }
+        }
+        let value = values.first ?? nil
+        return value?.isEmpty == false ? value : nil
+    }
+
     /// A Boolean value that indicates whether the store has a `labels` table.
     ///
     /// Stores with that table record label membership of a message there.
     /// The getter throws if the table does not have the expected columns.
+    /// Unlike the schema loaded at open, this probe runs on each use,
+    /// so a table dropped after the connection opened reads as no labels.
     private var hasLabels: Bool {
         get throws {
             let tables = try query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'labels'") {
@@ -424,6 +585,12 @@ extension Database {
 
         func double(_ column: Int32) -> Double? {
             isNull(column) ? nil : sqlite3_column_double(statement, column)
+        }
+
+        /// Returns the column as bytes, whether the value is stored as a blob or as text.
+        func blob(_ column: Int32) -> Data? {
+            guard !isNull(column), let pointer = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: pointer, count: Int(sqlite3_column_bytes(statement, column)))
         }
 
         private func isNull(_ column: Int32) -> Bool {

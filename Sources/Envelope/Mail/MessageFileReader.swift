@@ -151,6 +151,77 @@ final class MessageFileReader: Sendable {
         return FileManager.default.fileExists(atPath: complete.path)
     }
 
+    /// Returns the file that Mail saved for a separately stored part, if it has one.
+    ///
+    /// Mail keeps the file under the mailbox folder, in a folder that the store
+    /// identifier and the message row identifier name:
+    /// `<mailbox>/<storeUUID>/Data/<rowID digits>/Attachments/<rowID>/<partID>/<filename>`.
+    /// The row identifier's digits come from dividing it by 1000
+    /// and reversing the decimal digits, as Mail nests its Data folders.
+    /// A resolved file must stay inside the part's folder,
+    /// so a part identifier or filename cannot escape the mailbox.
+    /// - Parameters:
+    ///   - mailbox: The `.mbox` folder of the message's mailbox.
+    ///   - storeUUID: The store identifier from the index, if it records one.
+    ///   - rowID: The row identifier of the message.
+    ///   - partID: The identifier of the part.
+    ///   - filename: The name of the part's content, if the part has one.
+    /// - Returns: The located file, or `nil` when Mail has saved none.
+    static func storedAttachmentFile(
+        in mailbox: URL,
+        storeUUID: String?,
+        rowID: Int64,
+        partID: String,
+        filename: String?
+    ) -> URL? {
+        guard let storeUUID, !storeUUID.isEmpty else { return nil }
+        var directory = mailbox.appendingPathComponent(storeUUID).appendingPathComponent("Data")
+        for digit in reversedDigits(of: rowID) {
+            directory = directory.appendingPathComponent(digit)
+        }
+        let root = directory.appendingPathComponent("Attachments").appendingPathComponent("\(rowID)")
+        // The part identifier names a folder inside the message's folder;
+        // anything that resolves outside it is not a stored part file.
+        let folder = root.appendingPathComponent(partID)
+        guard folder.isContained(in: root) else { return nil }
+
+        func containedFile(_ url: URL) -> URL? {
+            let resolved = url.resolvingSymlinksInPath()
+            guard resolved.isContained(in: folder),
+                FileManager.default.fileExists(atPath: resolved.path)
+            else { return nil }
+            return resolved
+        }
+        if let filename, !filename.isEmpty,
+            let target = containedFile(folder.appendingPathComponent(filename))
+        {
+            return target
+        }
+        guard let names = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        else { return nil }
+        let files =
+            names
+            .filter { !$0.lastPathComponent.hasPrefix(".") }
+            .map { $0.resolvingSymlinksInPath() }
+            .filter { $0.isContained(in: folder) && FileManager.default.fileExists(atPath: $0.path) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        if files.count == 1 { return files[0] }
+        if let filename {
+            let lowered = filename.lowercased()
+            if let match = files.first(where: { $0.lastPathComponent.lowercased() == lowered }) {
+                return match
+            }
+        }
+        return files.first
+    }
+
+    /// Returns the reversed decimal digits of a row identifier divided by 1000.
+    private static func reversedDigits(of rowID: Int64) -> [String] {
+        let reduced = rowID / 1000
+        guard reduced > 0 else { return [] }
+        return String(reduced).reversed().map(String.init)
+    }
+
     /// Checks a message file and parses its data.
     private func load<T>(
         _ url: URL,

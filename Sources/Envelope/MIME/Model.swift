@@ -60,6 +60,14 @@ struct Part: Sendable {
     let bodyRange: Range<Int>
     /// The decoded text of a text entity that is not an attachment.
     let text: String?
+    /// The transfer-decoded bytes of a leaf entity whose body the entity holds.
+    ///
+    /// The value is `nil` for a multipart entity, an encapsulated message,
+    /// an entity that Mail stores separately, and an entity that could not be decoded.
+    let data: Data?
+    /// The original byte count that X-Apple-Content-Length records for an entity
+    /// that Mail stores separately, if the header holds a count.
+    let storedSize: Int?
     /// The body parts of a multipart entity, or the message of a `message/rfc822` entity.
     let children: [Part]
     /// A Boolean value that indicates whether Mail stores the body in a separate file.
@@ -85,6 +93,8 @@ extension Part {
             filename: nil,
             bodyRange: bodyRange,
             text: nil,
+            data: nil,
+            storedSize: nil,
             children: [],
             isStoredSeparately: false,
             failure: failure

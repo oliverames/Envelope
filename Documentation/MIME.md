@@ -64,7 +64,9 @@ then the partial error, then the first other failure.
 The root entity fails the message when its header block is invalid,
 when it repeats Content-Type, Content-Disposition, or Content-Transfer-Encoding,
 or when its multipart body has no closing delimiter or no body parts.
-Attachments and other non-text bodies are not decoded or validated.
+Attachments and other non-text bodies are transfer-decoded for their part bytes,
+but their content is not validated, and a decode failure leaves the part without bytes
+instead of failing a readable body in another part.
 Address interpretation, rendering, cryptography, composition, and flowed-text
 reformatting are outside the reader's scope.
 
