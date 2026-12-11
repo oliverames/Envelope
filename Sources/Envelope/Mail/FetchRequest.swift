@@ -83,6 +83,10 @@ extension Message {
         public var cursor: Cursor?
         /// The row identifier of one message to match.
         var rowID: Int64?
+        /// The global message identifier to match.
+        var globalMessageID: Int64?
+        /// The RFC 5322 Message-ID header to match, with or without angle brackets.
+        var messageIDHeader: String?
 
         /// Creates a search request.
         /// - Parameters:
@@ -240,6 +244,23 @@ extension Message {
                 conditions.append("m.ROWID = ?")
                 bindings.append(.integer(rowID))
             }
+            if let globalMessageID {
+                guard hasGlobalData else { throw MailError.unsupportedSchema }
+                conditions.append("m.global_message_id = ?")
+                bindings.append(.integer(globalMessageID))
+            }
+            if let messageIDHeader {
+                guard hasGlobalData, hasColumn("message_global_data", "message_id_header") else {
+                    throw MailError.unsupportedSchema
+                }
+                // Mail records a header with or without angle brackets.
+                let trimmed =
+                    messageIDHeader.hasPrefix("<") && messageIDHeader.hasSuffix(">")
+                    ? String(messageIDHeader.dropFirst().dropLast()) : messageIDHeader
+                let bracketed = "<\(trimmed)>"
+                conditions.append("mgd.message_id_header IN (?, ?)")
+                bindings += [.text(trimmed), .text(bracketed)]
+            }
             if let isFlagged {
                 if hasColumn("messages", "flagged") {
                     conditions.append("m.flagged = ?")
@@ -364,7 +385,8 @@ extension Message {
             }
             let needsGlobalData =
                 hasGlobalData && schema.hasTable("message_global_data")
-                && (modelCategory != nil || hasFollowUp != nil || hasGeneratedSummary != nil || !countOnly)
+                && (modelCategory != nil || hasFollowUp != nil || hasGeneratedSummary != nil || messageIDHeader != nil
+                    || !countOnly)
             if needsGlobalData {
                 joins.append("LEFT JOIN message_global_data mgd ON mgd.ROWID = m.global_message_id")
                 if !countOnly, hasColumn("message_global_data", "generated_summary"),
