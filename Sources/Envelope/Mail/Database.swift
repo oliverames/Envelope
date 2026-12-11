@@ -31,6 +31,10 @@ final class Database {
     /// The time at which statements in the current snapshot stop, if a snapshot sets one.
     var snapshotDeadline: ContinuousClock.Instant?
     private let cancellation: Cancellation
+    /// The optional tables and columns that the index records.
+    ///
+    /// Loading replaces this empty schema once the connection opens.
+    var schema = Schema(columns: [:])
 
     /// Finds the newest store and its index without opening a connection.
     ///
@@ -151,9 +155,40 @@ final class Database {
             } catch MailError.queryFailed {
                 throw MailError.unsupportedSchema
             }
+            schema = try Self.loadSchema(using: self)
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// Loads the columns of the tables that optional reads probe.
+    ///
+    /// A table that the index does not have loads as no columns,
+    /// so a schema check against it is false instead of an error.
+    private static func loadSchema(using database: Database) throws -> Schema {
+        var columns: [String: Set<String>] = [:]
+        for table in ["messages", "message_global_data", "generated_summaries"] {
+            // The table names are constants, so the statement names one directly.
+            columns[table] = Set(try database.query("PRAGMA table_info(\(table))") { $0.text(1) }.compactMap { $0 })
+        }
+        return Schema(columns: columns)
+    }
+
+    /// The optional tables and columns that one index records.
+    struct Schema: Sendable {
+        let columns: [String: Set<String>]
+
+        /// Returns whether the index has a table. Tables outside the probed
+        /// set are not recorded, so they read as absent.
+        func hasTable(_ table: String) -> Bool {
+            guard let columns = columns[table] else { return false }
+            return !columns.isEmpty
+        }
+
+        /// Returns whether the index has a column in a table.
+        func hasColumn(_ table: String, _ column: String) -> Bool {
+            columns[table]?.contains(column) ?? false
         }
     }
 
@@ -206,7 +241,7 @@ final class Database {
             do {
                 let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
                 let matchesLabels = try request.mailboxID != nil && hasLabels
-                let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true)
+                let (sql, bindings) = try scope.statement(matchesLabels: matchesLabels, countOnly: true, schema: schema)
                 count = Int(try query(sql, bindings) { $0.integer(0) ?? 0 }.first ?? 0)
             } catch MailError.queryTimedOut {
                 count = nil
@@ -253,7 +288,7 @@ final class Database {
         {
             throw MailError.storeChanged
         }
-        let (sql, bindings) = request.statement(matchesLabels: try hasLabels)
+        let (sql, bindings) = try request.statement(matchesLabels: try hasLabels, schema: schema)
         var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }
@@ -429,6 +464,12 @@ extension Database {
 
         func double(_ column: Int32) -> Double? {
             isNull(column) ? nil : sqlite3_column_double(statement, column)
+        }
+
+        /// Returns the column as bytes, whether the value is stored as a blob or as text.
+        func blob(_ column: Int32) -> Data? {
+            guard !isNull(column), let pointer = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: pointer, count: Int(sqlite3_column_bytes(statement, column)))
         }
 
         private func isNull(_ column: Int32) -> Bool {
