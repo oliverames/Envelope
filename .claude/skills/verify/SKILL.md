@@ -9,6 +9,8 @@ Run only the checks that cover what changed, then report them. The tests build s
 
 ## Steps
 
+`scripts/check.sh` is the pre-PR gate: it runs every fast check (on Linux too) and the cloud Stop hook runs it before a session ends.
+
 1. Build and run the tests for the changed area, wrapped in `apple-development:apple-dev`'s `build-slots/scripts/slot-run.sh`:
    ```bash
    SLOT=~/Developer/Projects/personal-plugins/plugins/apple-development/skills/apple-dev/build-slots/scripts/slot-run.sh
