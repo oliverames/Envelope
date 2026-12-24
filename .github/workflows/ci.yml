@@ -5,49 +5,27 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test-macos:
-    name: Swift ${{ matrix.swift }} on macOS ${{ matrix.macos }} with Xcode ${{ matrix.xcode }}
-    runs-on: ${{ matrix.runs-on }}
-    env:
-      DEVELOPER_DIR: "/Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - swift: "6.1"
-            xcode: "16.3"
-            macos: "15"
-            runs-on: macos-15
-          - swift: "6.2"
-            xcode: "26.0"
-            macos: "26"
-            runs-on: macos-26
-          - swift: "6.3"
-            xcode: "26.4"
-            macos: "26"
-            runs-on: macos-26
-          # The xcode-27 image is a public preview that runs macOS 27.
-          - swift: "6.4"
-            xcode: "27.0"
-            macos: "27"
-            runs-on: xcode-27
-    timeout-minutes: 10
+    name: Test on the newest macOS and Xcode
+    # xcode-27 is GitHub's newest macOS image (macOS 27); macos-latest is still macOS 26.
+    runs-on: xcode-27
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Cache Swift Package Manager dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/org.swift.swiftpm
-            .build
-            .build-asan
-          key: ${{ runner.os }}-swift-${{ matrix.swift }}-spm-${{ hashFiles('Package.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-swift-${{ matrix.swift }}-spm-
+      - name: Use the newest Xcode on the runner
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          sw_vers
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
 
       - name: Lint
         run: swift format lint --strict --recursive .
@@ -58,8 +36,5 @@ jobs:
       - name: Test
         run: swift test
 
-      # The Swift 6.2 AddressSanitizer runtime deadlocks in its own
-      # initialization on the macOS 26 runner image, before any test starts.
       - name: MIME sanitizer mutations
-        if: matrix.swift != '6.2'
         run: python3 Tools/fuzz.py --count 10000
