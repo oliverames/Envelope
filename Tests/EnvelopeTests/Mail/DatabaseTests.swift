@@ -62,6 +62,8 @@ extension MailTests {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
                 process.arguments = ["-batch", index.path, sql]
+                // Variables Xcode sets for its tests make sqlite3 write log lines into the output.
+                process.environment = [:]
                 let output = Pipe()
                 process.standardOutput = output
                 process.standardError = output

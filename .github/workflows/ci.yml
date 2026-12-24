@@ -36,5 +36,8 @@ jobs:
       - name: Test
         run: swift test
 
+      - name: Test the Xcode project
+        run: xcodebuild test -project Envelope.xcodeproj -scheme Envelope -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData"
+
       - name: MIME sanitizer mutations
         run: python3 Tools/fuzz.py --count 10000

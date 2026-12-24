@@ -1,0 +1,39 @@
+# Generates Envelope.xcodeproj. The Swift package stays the way apps use Envelope.
+name: Envelope
+options:
+  minimumXcodeGenVersion: "2.42"
+  bundleIdPrefix: com.oliverames
+  deploymentTarget:
+    macOS: "13.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+
+targets:
+  Envelope:
+    type: framework
+    platform: macOS
+    sources: [Sources/Envelope]
+  EnvelopeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/EnvelopeTests
+        excludes: [MIME/Fixtures]
+      - path: Tests/EnvelopeTests/MIME/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Envelope
+
+schemes:
+  Envelope:
+    build:
+      targets:
+        Envelope: all
+    test:
+      targets: [EnvelopeTests]

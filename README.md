@@ -300,6 +300,10 @@ swift test
 swift format lint --strict --recursive .
 ```
 
+`Envelope.xcodeproj` builds and tests the same sources in Xcode.
+It is generated from `project.yml`,
+so run `xcodegen generate` after adding or moving files and commit both.
+
 If a separately installed Swift toolchain conflicts with the selected Xcode SDK,
 use `xcrun --toolchain XcodeDefault swift` for these commands.
 The tests use synthetic fixtures and do not need access to the Mail folder.
